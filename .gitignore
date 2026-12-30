@@ -1,0 +1,28 @@
+# =========================================================
+# PulseLedger Privacy Guard — NEVER commit personal data!
+# =========================================================
+
+# Personal local database & generated frontend data bundle
+data/*
+!data/.gitkeep
+
+# Raw mobile accounting CSV / Excel exports anywhere in repo
+*.csv
+*.tsv
+*.xlsx
+*.xls
+!examples/sample_mobile_export.csv
+
+# Local backups & snapshots
+backups/
+*.bak
+*.sqlite
+*.db
+
+# OS & Editor junk
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+.vscode/
+.idea/

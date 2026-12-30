@@ -1,0 +1,2 @@
+# This directory stores your private local ledger files.
+# Everything inside data/ (except this .gitkeep) is gitignored and NEVER uploaded.

@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="system">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <!-- Blocks external internet uploads while allowing optional localhost CLI auto-sync -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:*; img-src 'self' data: blob:;" />
+  <title>脉账 PulseLedger · 本地轻量化 AI 记账与消费复盘</title>
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+  <div class="hig-app">
+    <!-- ==================== CONTROL LAYER: SIDEBAR ==================== -->
+    <aside class="hig-sidebar" aria-label="主导航">
+      <div class="sidebar-brand">
+        <div class="app-icon" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="32" height="32">
+            <defs>
+              <linearGradient id="appIconGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#0a84ff"/>
+                <stop offset="100%" stop-color="#30b0c7"/>
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="32" height="32" rx="9" fill="url(#appIconGrad)"/>
+            <path d="M8.5 22.5 L14 16.5 L18.5 20 L25 11.5 L27.5 13.5" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="25" cy="11.5" r="2.2" fill="#ffffff"/>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-name">脉账</div>
+          <div class="brand-sub">PulseLedger</div>
+        </div>
+      </div>
+
+      <div class="sidebar-section-label">财务视图</div>
+      <nav class="sidebar-nav" role="tablist" aria-orientation="vertical">
+        <button class="nav-item active" data-tab="overview" role="tab" aria-selected="true" type="button">
+          <span class="nav-icon" data-sf="chart.bar.xaxis"></span>
+          <span class="nav-label">财务总览</span>
+        </button>
+        <button class="nav-item" data-tab="insights" role="tab" aria-selected="false" type="button">
+          <span class="nav-icon" data-sf="sparkles"></span>
+          <span class="nav-label">深度洞察</span>
+          <span class="nav-pill">特色</span>
+        </button>
+        <button class="nav-item" data-tab="radar" role="tab" aria-selected="false" type="button">
+          <span class="nav-icon" data-sf="dot.radiowaves.left.and.right"></span>
+          <span class="nav-label">刺客与情绪</span>
+        </button>
+        <button class="nav-item" data-tab="review" role="tab" aria-selected="false" type="button">
+          <span class="nav-icon" data-sf="checklist"></span>
+          <span class="nav-label">建议与复盘</span>
+        </button>
+        <button class="nav-item" data-tab="ledger" role="tab" aria-selected="false" type="button">
+          <span class="nav-icon" data-sf="list.bullet.rectangle"></span>
+          <span class="nav-label">账本明细</span>
+          <span class="nav-count" id="navTxCount">0</span>
+        </button>
+      </nav>
+
+      <!-- Auxiliary Storage & Accessibility Status Card in Sidebar Footer -->
+      <div class="sidebar-footer">
+        <div class="storage-card" id="sidebarStorageCard">
+          <div class="storage-head">
+            <span class="storage-dot" id="storageDot"></span>
+            <span id="storageLabel">IndexedDB 自动持久化</span>
+          </div>
+          <div class="storage-sub" id="storageSub">本机存储 · 零外部上传</div>
+        </div>
+
+        <div class="a11y-quick-row">
+          <button class="hig-btn hig-btn-subtle hig-btn-sm" id="btnOpenSettingsSidebar" type="button">
+            <span data-sf="slider.horizontal.3" data-size="14"></span>
+            <span>偏好与辅助功能</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ==================== RIGHT WORKSPACE ==================== -->
+    <div class="hig-workspace">
+      <!-- CONTROL LAYER: STICKY VIBRANCY TOOLBAR -->
+      <header class="hig-toolbar">
+        <div class="toolbar-left">
+          <h1 class="toolbar-title" id="pageTitle">财务总览</h1>
+          <div class="toolbar-subtitle" id="pageSubtitle">收支结构、预算消耗速度与核心指标</div>
+        </div>
+
+        <div class="toolbar-actions">
+          <div class="segmented" id="currencySegmented" role="group" aria-label="显示币种" title="一键切换显示币种（多币种账单自动按汇率折算）">
+            <button class="seg-btn active" data-cur="CNY" type="button">CNY ¥</button>
+            <button class="seg-btn" data-cur="EUR" type="button">EUR €</button>
+          </div>
+
+          <label class="hig-select-control" title="切换统计周期">
+            <span data-sf="calendar" data-size="14"></span>
+            <select id="periodSelect" aria-label="选择统计周期"></select>
+          </label>
+
+          <button class="hig-btn hig-btn-secondary" id="btnQuickAddTop" type="button" title="手动记一笔">
+            <span data-sf="plus" data-size="14"></span>
+            <span class="hide-sm">记一笔</span>
+          </button>
+
+          <button class="hig-btn hig-btn-primary" id="btnQuickImport" type="button">
+            <span data-sf="square.and.arrow.down" data-size="14"></span>
+            <span>导入账单</span>
+          </button>
+
+          <button class="hig-btn hig-btn-icon" id="btnThemeCycle" type="button" title="切换外观（跟随系统 / 浅色 / 深色）" aria-label="切换外观">
+            <span id="themeIconSlot"></span>
+          </button>
+
+          <button class="hig-btn hig-btn-icon" id="btnOpenSettings" type="button" title="设置与辅助功能" aria-label="设置与辅助功能">
+            <span data-sf="slider.horizontal.3" data-size="16"></span>
+          </button>
+        </div>
+      </header>
+
+      <!-- AUXILIARY LAYER: CONTEXT BANNER -->
+      <div id="statusBanner" class="aux-banner hidden" role="status"></div>
+
+      <!-- CONTENT LAYER: MAIN SCROLLABLE CANVAS -->
+      <main class="hig-canvas">
+
+        <!-- ==================== TAB 1: OVERVIEW ==================== -->
+        <section class="tab-panel active" id="tab-overview">
+          <!-- KPI Metrics Row -->
+          <div class="kpi-grid" id="kpiGrid"></div>
+
+          <!-- Auxiliary Layer Strip: Burn-Rate Forecast -->
+          <div class="aux-panel burn-panel" id="burnRateCard"></div>
+
+          <!-- Core Charts -->
+          <div class="grid-2">
+            <article class="content-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">月度收支与净结余趋势</h2>
+                  <p class="card-caption">点击柱状分组可快速切换或取消月份筛选</p>
+                </div>
+                <div class="legend-inline">
+                  <span class="leg-item"><i class="sw sw-income"></i>收入</span>
+                  <span class="leg-item"><i class="sw sw-expense"></i>支出</span>
+                  <span class="leg-item"><i class="sw sw-net"></i>净结余</span>
+                </div>
+              </div>
+              <div id="chartMonthly" class="chart-box"></div>
+            </article>
+
+            <article class="content-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">支出分类结构与预算水位</h2>
+                  <p class="card-caption">点击任意分类可下钻查看明细账单</p>
+                </div>
+              </div>
+              <div class="donut-split">
+                <div id="chartDonut" class="chart-donut-wrap"></div>
+                <div id="categoryBars" class="category-bars"></div>
+              </div>
+            </article>
+          </div>
+
+          <article class="content-card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">每日消费脉冲与 7 日滑动均线</h2>
+                <p class="card-caption">区分平稳日常花销与突发性大额波动，绿色标记为零消费自律日</p>
+              </div>
+              <div class="legend-inline">
+                <span class="leg-item"><i class="sw sw-expense"></i>日支出</span>
+                <span class="leg-item"><i class="sw sw-accent"></i>7日均线</span>
+                <span class="leg-item"><i class="sw sw-income"></i>零消费日</span>
+              </div>
+            </div>
+            <div id="chartDailyTrend" class="chart-box chart-box-sm"></div>
+          </article>
+        </section>
+
+        <!-- ==================== TAB 2: UNIQUE INSIGHTS ==================== -->
+        <section class="tab-panel" id="tab-insights">
+          <!-- Money Flow Sankey -->
+          <article class="content-card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title"><span class="title-ico" data-sf="arrow.triangle.branch"></span>资金流向桑基图</h2>
+                <p class="card-caption">从收入来源流入资金池，再分配至各大支出分类与净结余</p>
+              </div>
+            </div>
+            <div id="chartSankey" class="chart-box chart-box-lg"></div>
+          </article>
+
+          <!-- Bio-Clock & Work Hours -->
+          <div class="grid-2">
+            <article class="content-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title"><span class="title-ico" data-sf="flame"></span>消费生物钟矩阵</h2>
+                  <p class="card-caption">星期 × 时段二维热力分布，识别冲动消费高发窗口</p>
+                </div>
+              </div>
+              <div id="bioClockInsights" class="insight-pills"></div>
+              <div id="chartBioClock" class="chart-box"></div>
+            </article>
+
+            <article class="content-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title"><span class="title-ico" data-sf="clock"></span>生命工时账单</h2>
+                  <p class="card-caption">将每一类支出换算为你投入的真实工作小时与工作日</p>
+                </div>
+                <button class="hig-btn hig-btn-subtle hig-btn-sm" id="btnAdjustWage" type="button">调整时薪</button>
+              </div>
+              <div id="workHoursPanel" class="work-hours-panel"></div>
+            </article>
+          </div>
+
+          <!-- New Feature: What-If Savings Simulator & Activity-Ring Goals -->
+          <div class="grid-2">
+            <article class="content-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title"><span class="title-ico" data-sf="waveform.path.ecg"></span>「如果省下来」交互财务沙盘</h2>
+                  <p class="card-caption">拖动滑块模拟微调消费习惯，实时测算年化节余与 5 年 4% 复利价值</p>
+                </div>
+              </div>
+              <div id="whatIfPanel" class="whatif-panel"></div>
+            </article>
+
+            <article class="content-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title"><span class="title-ico" data-sf="target"></span>储蓄目标进度环</h2>
+                  <p class="card-caption">基于累计净结余动态追踪你的阶段性财务目标</p>
+                </div>
+                <button class="hig-btn hig-btn-subtle hig-btn-sm" id="btnAddGoal" type="button">
+                  <span data-sf="plus" data-size="13"></span> 添加目标
+                </button>
+              </div>
+              <div id="goalsPanel" class="goals-panel"></div>
+            </article>
+          </div>
+
+          <!-- Calendar Heatmap -->
+          <article class="content-card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title"><span class="title-ico" data-sf="calendar"></span>消费热力日历与零消费连击</h2>
+                <p class="card-caption">绿色代表零消费自律日，暖橙至红色反映当日消费强度</p>
+              </div>
+              <div id="noSpendBadges" class="legend-inline"></div>
+            </div>
+            <div id="chartCalendar" class="calendar-wrap"></div>
+          </article>
+        </section>
+
+        <!-- ==================== TAB 3: RADAR ==================== -->
+        <section class="tab-panel" id="tab-radar">
+          <div class="grid-2">
+            <article class="content-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title"><span class="title-ico" data-sf="repeat"></span>隐形订阅与周期扣款雷达</h2>
+                  <p class="card-caption">跨月扫描自动续费与固定支出，推算年化总成本与下次扣款日</p>
+                </div>
+                <div id="subAnnualBadge" class="metric-chip chip-warn"></div>
+              </div>
+              <div id="subscriptionList" class="radar-list"></div>
+            </article>
+
+            <article class="content-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title"><span class="title-ico" data-sf="cup.and.saucer"></span>拿铁因子侦探</h2>
+                  <p class="card-caption">聚焦 ≤ ¥55 的高频小额弹性消费，测算工时与 5 年复利机会成本</p>
+                </div>
+                <div id="latteAnnualBadge" class="metric-chip chip-accent"></div>
+              </div>
+              <div id="lattePanel" class="latte-panel"></div>
+            </article>
+          </div>
+
+          <article class="content-card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title"><span class="title-ico" data-sf="heart.text.square"></span>消费情绪与后悔度 ROI 雷达</h2>
+                <p class="card-caption">在「账本明细」中点击任意消费标注体感，量化你的花钱幸福率与后悔重灾区</p>
+              </div>
+            </div>
+            <div id="emotionPanel" class="emotion-panel"></div>
+          </article>
+        </section>
+
+        <!-- ==================== TAB 4: REVIEW ==================== -->
+        <section class="tab-panel" id="tab-review">
+          <div class="grid-review-top">
+            <article class="content-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title"><span class="title-ico" data-sf="shield.checkered"></span>财务健康五维体检</h2>
+                  <p class="card-caption">储蓄力 · 预算纪律 · 自律度 · 订阅可控 · 平稳度</p>
+                </div>
+                <div id="healthScoreBadge" class="score-badge">-- 分</div>
+              </div>
+              <div id="chartHealthRadar" class="chart-box chart-box-radar"></div>
+            </article>
+
+            <article class="content-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title"><span class="title-ico" data-sf="sparkles"></span>本地实时诊断与省钱处方</h2>
+                  <p class="card-caption">基于当前周期账单即时生成的亮点、风险与量化改进建议</p>
+                </div>
+                <button class="hig-btn hig-btn-primary hig-btn-sm" id="btnCopyAiPrompt" type="button">
+                  <span data-sf="doc.on.doc" data-size="13"></span>
+                  <span>复制 AI 复盘提示词</span>
+                </button>
+              </div>
+              <div id="autoDiagnosisPanel" class="diagnosis-grid"></div>
+            </article>
+          </div>
+
+          <article class="content-card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title"><span class="title-ico" data-sf="checklist"></span>AI 深度复盘档案与行动追踪</h2>
+                <p class="card-caption">支持 AI 直接写入本地数据，也可随时手动补充复盘并勾选追踪下月执行率</p>
+              </div>
+              <button class="hig-btn hig-btn-secondary hig-btn-sm" id="btnNewReview" type="button">
+                <span data-sf="pencil" data-size="13"></span>
+                <span>写一条复盘</span>
+              </button>
+            </div>
+            <div id="reviewJournalList" class="review-journal"></div>
+          </article>
+        </section>
+
+        <!-- ==================== TAB 5: LEDGER ==================== -->
+        <section class="tab-panel" id="tab-ledger">
+          <div class="grid-2">
+            <!-- Dropzone -->
+            <div class="aux-panel dropzone-panel" id="csvDropzone">
+              <input type="file" id="csvFileInput" accept=".xlsx,.csv,.txt,.tsv" multiple hidden />
+              <input type="file" id="jsonBackupInput" accept=".json" hidden />
+              <div class="dropzone-inner">
+                <div class="drop-symbol" data-sf="folder.badge.plus" data-size="28"></div>
+                <h3>拖入手机导出的 XLSX / CSV 账单</h3>
+                <p>原生支持 Excel (.xlsx) 与 CSV，兼容微信支付、支付宝、鲨鱼、钱迹与通用账单（自动去重并存入 IndexedDB）</p>
+                <div class="drop-actions">
+                  <button class="hig-btn hig-btn-primary" id="btnPickCsv" type="button">选择 XLSX / CSV 文件</button>
+                  <button class="hig-btn hig-btn-secondary" id="btnQuickAddTx" type="button">手动记一笔</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Relaxed Storage & Backup Panel -->
+            <div class="aux-panel sync-panel">
+              <div class="card-head" style="margin-bottom:10px">
+                <div>
+                  <h3 class="card-title"><span class="title-ico" data-sf="externaldrive"></span>存储与备份管理</h3>
+                  <p class="card-caption">所有修改已自动写入本机 IndexedDB（大容量、刷新不丢失），可随时备份或同步给 AI CLI</p>
+                </div>
+              </div>
+              <div class="sync-stats" id="syncStats"></div>
+              <div class="sync-actions">
+                <button class="hig-btn hig-btn-primary hig-btn-sm" id="btnExportJsonBackup" type="button">
+                  <span data-sf="square.and.arrow.up" data-size="13"></span> 完整 JSON 备份
+                </button>
+                <button class="hig-btn hig-btn-secondary hig-btn-sm" id="btnImportJsonBackup" type="button">
+                  <span data-sf="square.and.arrow.down" data-size="13"></span> 恢复 JSON 备份
+                </button>
+                <button class="hig-btn hig-btn-secondary hig-btn-sm" id="btnExportCsv" type="button">导出标准 CSV</button>
+                <button class="hig-btn hig-btn-subtle hig-btn-sm" id="btnExportBundle" type="button">导出 data/bundle.js</button>
+                <button class="hig-btn hig-btn-subtle hig-btn-sm" id="btnExportJsonl" type="button">导出 ledger.jsonl</button>
+                <button class="hig-btn hig-btn-danger hig-btn-sm" id="btnClearLocalCache" type="button">重置为初始数据</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Filter Bar + Ledger Table -->
+          <article class="content-card">
+            <div class="aux-filter-bar">
+              <div class="search-field">
+                <span class="search-ico" data-sf="magnifyingglass" data-size="14"></span>
+                <input type="search" id="searchInput" class="hig-input search-input" placeholder="搜索商户、备注、标签… (快捷键 /)" />
+              </div>
+
+              <div class="segmented" id="typeSegmented" role="group" aria-label="收支筛选">
+                <button class="seg-btn active" data-type="all" type="button">全部</button>
+                <button class="seg-btn" data-type="expense" type="button">支出</button>
+                <button class="seg-btn" data-type="income" type="button">收入</button>
+              </div>
+
+              <select id="filterCategory" class="hig-select-plain" aria-label="按分类筛选">
+                <option value="all">全部分类</option>
+              </select>
+
+              <select id="filterFeeling" class="hig-select-plain" aria-label="按消费体感筛选">
+                <option value="all">全部体感</option>
+                <option value="超值">超值</option>
+                <option value="刚需">刚需</option>
+                <option value="一般">一般</option>
+                <option value="后悔">后悔/冲动</option>
+                <option value="untagged">未标记</option>
+              </select>
+
+              <select id="sortOrder" class="hig-select-plain" aria-label="排序方式">
+                <option value="date_desc">日期 ↓ 最新</option>
+                <option value="date_asc">日期 ↑ 最早</option>
+                <option value="amount_desc">金额 ↓ 从大到小</option>
+                <option value="amount_asc">金额 ↑ 从小到大</option>
+              </select>
+            </div>
+
+            <div class="table-meta" id="tableMeta"></div>
+            <div class="table-wrap">
+              <table class="ledger-table">
+                <thead>
+                  <tr>
+                    <th>日期时间</th>
+                    <th>分类</th>
+                    <th>商户与说明</th>
+                    <th>账户</th>
+                    <th>标签</th>
+                    <th>消费体感</th>
+                    <th class="num">金额 / 工时</th>
+                    <th class="col-act"></th>
+                  </tr>
+                </thead>
+                <tbody id="ledgerTbody"></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Mobile Bottom Tab Bar (Apple HIG Adaptive Control Layer) -->
+  <nav class="hig-bottom-bar" aria-label="移动端导航">
+    <button class="bottom-tab active" data-tab="overview" type="button"><span data-sf="chart.bar.xaxis" data-size="20"></span><span>总览</span></button>
+    <button class="bottom-tab" data-tab="insights" type="button"><span data-sf="sparkles" data-size="20"></span><span>洞察</span></button>
+    <button class="bottom-tab" data-tab="radar" type="button"><span data-sf="dot.radiowaves.left.and.right" data-size="20"></span><span>雷达</span></button>
+    <button class="bottom-tab" data-tab="review" type="button"><span data-sf="checklist" data-size="20"></span><span>复盘</span></button>
+    <button class="bottom-tab" data-tab="ledger" type="button"><span data-sf="list.bullet.rectangle" data-size="20"></span><span>账本</span></button>
+  </nav>
+
+  <!-- Global Tooltip & Toast -->
+  <div id="chartTooltip" class="chart-tooltip hidden" role="tooltip"></div>
+  <div id="toast" class="hig-toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- ==================== NATIVE <dialog>: SETTINGS & ACCESSIBILITY ==================== -->
+  <dialog id="settingsDialog" class="hig-dialog">
+    <form method="dialog" class="dialog-shell" id="settingsForm">
+      <header class="dialog-head">
+        <h3>偏好设置与辅助功能</h3>
+        <button class="hig-btn hig-btn-icon hig-btn-sm" value="cancel" type="submit" aria-label="关闭">
+          <span data-sf="xmark" data-size="14"></span>
+        </button>
+      </header>
+      <div class="dialog-body">
+        <div class="settings-group">
+          <div class="group-title">外观与可读性（Apple HIG）</div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-name">主题外观</div>
+              <div class="setting-desc">支持自动响应 macOS / iOS 系统深浅色模式</div>
+            </div>
+            <div class="segmented" id="appearanceSegmented">
+              <button class="seg-btn" data-theme-val="system" type="button">跟随系统</button>
+              <button class="seg-btn" data-theme-val="light" type="button">浅色</button>
+              <button class="seg-btn" data-theme-val="dark" type="button">深色</button>
+            </div>
+          </div>
+
+          <label class="setting-row">
+            <div>
+              <div class="setting-name">降低透明度 (Reduce Transparency)</div>
+              <div class="setting-desc">将侧边栏、工具栏与弹窗材质替换为高清晰不透明背景</div>
+            </div>
+            <input type="checkbox" id="a11yReduceTransparency" class="hig-switch" />
+          </label>
+
+          <label class="setting-row">
+            <div>
+              <div class="setting-name">增强对比度 (Increase Contrast)</div>
+              <div class="setting-desc">提升文字、描边与图表网格对比度至高可读级别</div>
+            </div>
+            <input type="checkbox" id="a11yHighContrast" class="hig-switch" />
+          </label>
+        </div>
+
+        <div class="settings-group">
+          <div class="group-title">预算与生命工时换算</div>
+          <div class="form-grid">
+            <label class="field">
+              <span>月度总预算 (¥)</span>
+              <input type="number" id="cfgMonthlyBudget" class="hig-input" step="100" />
+            </label>
+            <label class="field">
+              <span>参考月薪 (¥)</span>
+              <input type="number" id="cfgMonthlyIncome" class="hig-input" step="500" />
+            </label>
+            <label class="field">
+              <span>月工作时长 (小时)</span>
+              <input type="number" id="cfgWorkHours" class="hig-input" step="8" />
+            </label>
+            <label class="field">
+              <span>换算时薪 (¥/小时)</span>
+              <input type="number" id="cfgHourlyWage" class="hig-input" step="1" />
+            </label>
+          </div>
+        </div>
+
+        <details class="hig-disclosure">
+          <summary>分类月度预算明细</summary>
+          <div class="form-grid" id="catBudgetGrid" style="margin-top:10px"></div>
+        </details>
+      </div>
+      <footer class="dialog-foot">
+        <button class="hig-btn hig-btn-secondary" value="cancel" type="submit">取消</button>
+        <button class="hig-btn hig-btn-primary" id="btnSaveSettings" type="button">保存设置</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- ==================== NATIVE <dialog>: TRANSACTION INSPECTOR / EDITOR ==================== -->
+  <dialog id="txDialog" class="hig-dialog">
+    <form method="dialog" class="dialog-shell">
+      <header class="dialog-head">
+        <h3 id="txDialogTitle">交易详情检查器</h3>
+        <button class="hig-btn hig-btn-icon hig-btn-sm" value="cancel" type="submit" aria-label="关闭">
+          <span data-sf="xmark" data-size="14"></span>
+        </button>
+      </header>
+      <div class="dialog-body">
+        <input type="hidden" id="txEditId" />
+        <div class="form-grid">
+          <label class="field">
+            <span>日期</span>
+            <input type="date" id="txDate" class="hig-input" />
+          </label>
+          <label class="field">
+            <span>时间</span>
+            <input type="time" id="txTime" class="hig-input" value="12:30" />
+          </label>
+          <label class="field">
+            <span>收支类型</span>
+            <select id="txType" class="hig-select-plain">
+              <option value="expense">支出</option>
+              <option value="income">收入</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>金额 (¥)</span>
+            <input type="number" id="txAmount" class="hig-input" step="0.01" placeholder="38.50" />
+          </label>
+          <label class="field">
+            <span>分类</span>
+            <input type="text" id="txCategory" class="hig-input" placeholder="餐饮 / 交通 / 购物 / 订阅…" />
+          </label>
+          <label class="field">
+            <span>账户</span>
+            <input type="text" id="txAccount" class="hig-input" placeholder="微信 / 支付宝 / 银行卡" />
+          </label>
+          <label class="field field-full">
+            <span>商户名称</span>
+            <input type="text" id="txMerchant" class="hig-input" placeholder="例如 瑞幸咖啡" />
+          </label>
+          <label class="field field-full">
+            <span>备注说明</span>
+            <input type="text" id="txNote" class="hig-input" placeholder="可选" />
+          </label>
+          <label class="field">
+            <span>消费体感</span>
+            <select id="txFeeling" class="hig-select-plain">
+              <option value="">未标记</option>
+              <option value="超值">超值</option>
+              <option value="刚需">刚需</option>
+              <option value="一般">一般</option>
+              <option value="后悔">后悔/冲动</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>标签（逗号分隔）</span>
+            <input type="text" id="txTags" class="hig-input" placeholder="拿铁因子, 深夜消费" />
+          </label>
+        </div>
+      </div>
+      <footer class="dialog-foot dialog-foot-split">
+        <button class="hig-btn hig-btn-danger hidden" id="btnDeleteTx" type="button">
+          <span data-sf="trash" data-size="14"></span> 删除记录
+        </button>
+        <div class="dialog-foot-right">
+          <button class="hig-btn hig-btn-secondary" value="cancel" type="submit">取消</button>
+          <button class="hig-btn hig-btn-primary" id="btnSubmitTx" type="button">保存记录</button>
+        </div>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- ==================== NATIVE <dialog>: ADD REVIEW ==================== -->
+  <dialog id="reviewDialog" class="hig-dialog">
+    <form method="dialog" class="dialog-shell">
+      <header class="dialog-head">
+        <h3>写一条周期复盘</h3>
+        <button class="hig-btn hig-btn-icon hig-btn-sm" value="cancel" type="submit" aria-label="关闭">
+          <span data-sf="xmark" data-size="14"></span>
+        </button>
+      </header>
+      <div class="dialog-body">
+        <div class="form-grid">
+          <label class="field">
+            <span>复盘周期 (YYYY-MM)</span>
+            <input type="text" id="revPeriod" class="hig-input" placeholder="2026-12" />
+          </label>
+          <label class="field">
+            <span>自评分 (0-100)</span>
+            <input type="number" id="revScore" class="hig-input" min="0" max="100" value="84" />
+          </label>
+          <label class="field field-full">
+            <span>复盘标题</span>
+            <input type="text" id="revTitle" class="hig-input" placeholder="例如：12月消费复盘与下月改进计划" />
+          </label>
+          <label class="field field-full">
+            <span>核心总结</span>
+            <textarea id="revSummary" class="hig-input hig-textarea" rows="3" placeholder="这个月钱主要花在哪？最满意和最后悔的一笔是什么？"></textarea>
+          </label>
+          <label class="field field-full">
+            <span>下月可执行行动项（每行一条）</span>
+            <textarea id="revActions" class="hig-input hig-textarea" rows="3" placeholder="减少深夜外卖频次&#10;清理闲置会员自动续费&#10;单笔超300元执行24小时冷静期"></textarea>
+          </label>
+        </div>
+      </div>
+      <footer class="dialog-foot">
+        <button class="hig-btn hig-btn-secondary" value="cancel" type="submit">取消</button>
+        <button class="hig-btn hig-btn-primary" id="btnSubmitReview" type="button">保存复盘</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- ==================== NATIVE <dialog>: ADD SAVINGS GOAL ==================== -->
+  <dialog id="goalDialog" class="hig-dialog">
+    <form method="dialog" class="dialog-shell">
+      <header class="dialog-head">
+        <h3>新增储蓄目标</h3>
+        <button class="hig-btn hig-btn-icon hig-btn-sm" value="cancel" type="submit" aria-label="关闭">
+          <span data-sf="xmark" data-size="14"></span>
+        </button>
+      </header>
+      <div class="dialog-body">
+        <div class="form-grid">
+          <label class="field field-full">
+            <span>目标名称</span>
+            <input type="text" id="goalName" class="hig-input" placeholder="例如：应急备用金 / 日本旅行基金" />
+          </label>
+          <label class="field">
+            <span>目标金额 (¥)</span>
+            <input type="number" id="goalTarget" class="hig-input" step="500" placeholder="20000" />
+          </label>
+          <label class="field">
+            <span>已有初始储蓄 (¥)</span>
+            <input type="number" id="goalSaved" class="hig-input" step="500" value="0" />
+          </label>
+        </div>
+      </div>
+      <footer class="dialog-foot">
+        <button class="hig-btn hig-btn-secondary" value="cancel" type="submit">取消</button>
+        <button class="hig-btn hig-btn-primary" id="btnSubmitGoal" type="button">添加目标</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Demo dataset (committed & safe) -->
+  <script src="examples/sample_demo.js"></script>
+  <!-- Optional local CLI bundle (gitignored) -->
+  <script src="data/bundle.js" onerror="/* Demo or IndexedDB active */"></script>
+  <!-- Core modules -->
+  <script src="assets/icons.js"></script>
+  <script src="assets/storage.js"></script>
+  <script src="assets/xlsx.js"></script>
+  <script src="assets/charts.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
