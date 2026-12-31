@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """
-PulseLedger CLI (Zero-Dependency, Python 3 Standard Library Only)
------------------------------------------------------------------
-Lightweight local-first accounting engine & AI database bridge.
-- Imports CSV exports from WeChat Pay, Alipay, Shark/Qianji, and generic mobile apps
-- Stores normalized transactions in data/ledger.jsonl (append-friendly, deduplicated)
-- Stores periodic reviews & action plans in data/reviews.json
-- Stores personal config (budget, hourly wage, rules) in data/config.json
-- Compiles data/bundle.js so index.html works offline via file:// with ZERO server!
+PulseLedger CLI v2.1 (Zero-Dependency, Python 3 Standard Library Only)
+----------------------------------------------------------------------
+- Loads unified classification rules & thresholds from rules/categories.json
+- Supports expense, income, refund (offsets original category expense!), and transfer (tracks account balances!)
+- Native .xlsx & .csv parser (QianJi, WeChat Pay, Alipay, Shark, generic)
+- Multi-currency FX conversion (CNY/EUR/CHF/GBP/USD/HKD/JPY)
+- AI workflow commands: import, add, summary, review-add, verify-actions, learn-rule, sync-rules, check-privacy, serve
 """
 
 import argparse
@@ -16,7 +15,6 @@ import datetime
 import hashlib
 import io
 import json
-import os
 import re
 import subprocess
 import sys
@@ -26,22 +24,36 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+RULES_PATH = ROOT_DIR / "rules" / "categories.json"
+RULES_JS_PATH = ROOT_DIR / "assets" / "rules.js"
 DATA_DIR = ROOT_DIR / "data"
 LEDGER_PATH = DATA_DIR / "ledger.jsonl"
 REVIEWS_PATH = DATA_DIR / "reviews.json"
 CONFIG_PATH = DATA_DIR / "config.json"
 BUNDLE_PATH = DATA_DIR / "bundle.js"
 
-DEFAULT_FX_RATES = {
-    "CNY": 1.0,
-    "RMB": 1.0,
-    "EUR": 7.80,
-    "CHF": 8.30,
-    "GBP": 9.20,
-    "USD": 7.25,
-    "HKD": 0.93,
-    "JPY": 0.048,
-}
+
+def load_shared_rules():
+    if RULES_PATH.exists():
+        return json.loads(RULES_PATH.read_text(encoding="utf-8"))
+    return {
+        "version": "2.1.0",
+        "latteThresholdCny": 50,
+        "defaultFxRates": {"CNY": 1.0, "RMB": 1.0, "EUR": 7.8, "CHF": 8.3, "GBP": 9.2, "USD": 7.25},
+        "expenseRules": [],
+        "incomeRules": [],
+        "categoryMap": {},
+        "latteKeywords": [],
+    }
+
+
+SHARED_RULES = load_shared_rules()
+DEFAULT_FX_RATES = dict(SHARED_RULES.get("defaultFxRates", {"CNY": 1.0}))
+LATTE_THRESHOLD_CNY = float(SHARED_RULES.get("latteThresholdCny", 50))
+CATEGORY_RULES = [tuple(x) for x in SHARED_RULES.get("expenseRules", [])]
+INCOME_KEYWORDS = [tuple(x) for x in SHARED_RULES.get("incomeRules", [])]
+CATEGORY_MAP = dict(SHARED_RULES.get("categoryMap", {}))
+LATTE_KEYWORDS = list(SHARED_RULES.get("latteKeywords", []))
 
 DEFAULT_CONFIG = {
     "currency": "¥",
@@ -63,70 +75,11 @@ DEFAULT_CONFIG = {
         "社交": 800,
         "医疗": 300,
     },
+    "accountInitialBalances": {},
+    "recurringTemplates": [],
     "customRules": [],
     "userName": "本地账本",
 }
-
-# Built-in smart categorization rules (checked against merchant + note + raw category)
-CATEGORY_RULES = [
-    ("订阅", [
-        "icloud", "apple.com/bill", "netflix", "spotify", "youtube", "chatgpt", "openai",
-        "claude", "github", "notion", "连续包月", "自动续费", "vip", "svip", "大会员",
-        "视频会员", "黑胶会员", "超级会员", "会员续费", "会员费",
-        "腾讯视频", "爱奇艺", "哔哩哔哩大会员", "b站大会员", "百度网盘", "网易云音乐",
-        "qq音乐", "知乎盐选", "京东plus", "88vip", "夸克网盘", "wps", "adobe", "cursor"
-    ]),
-    ("餐饮", [
-        "美团外卖", "饿了么", "瑞幸", "星巴克", "霸王茶姬", "喜茶", "奈雪", "蜜雪冰城",
-        "库迪", "manner", "麦当劳", "肯德基", "汉堡王", "必胜客", "萨莉亚", "海底捞",
-        "烤肉", "火锅", "拉面", "面馆", "粉面", "麻辣烫", "烧烤", "奶茶", "咖啡",
-        "早餐", "午餐", "晚餐", "夜宵", "食堂", "餐厅", "饭店", "小吃", "面包", "烘焙",
-        "便利店", "罗森", "全家", "7-11", "711", "盒马", "叮咚买菜", "朴朴", "菜市场",
-        "水果", "零食", "餐饮", "美食", "外卖", "饮品", "饮茶"
-    ]),
-    ("交通", [
-        "滴滴", "高德打车", "曹操出行", "t3出行", "花小猪", "uber", "地铁", "公交",
-        "铁路", "12306", "火车", "高铁", "航空", "机票", "加油", "中石化", "中石油",
-        "停车", "etc", "充电桩", "特来电", "共享单车", "哈啰", "青桔", "美团单车", "打车", "交通"
-    ]),
-    ("居住", [
-        "房租", "租金", "物业", "水费", "电费", "燃气", "宽带", "中国移动", "中国联通",
-        "中国电信", "话费", "房贷", "自如", "贝壳", "链家", "暖气", "家政", "维修", "居住"
-    ]),
-    ("医疗", [
-        "医院", "药房", "药店", "诊所", "体检", "牙科", "口腔", "眼科", "医保", "挂号",
-        "美团买药", "叮当快药", "益丰", "老百姓大药房", "医疗", "健康"
-    ]),
-    ("学习", [
-        "书店", "当当", "得到", "极客时间", "coursera", "udemy", "慕课", "多邻国",
-        "考试", "报名费", "培训", "课程", "图书", "文具", "打印", "复印", "学习", "教育"
-    ]),
-    ("娱乐", [
-        "电影", "猫眼", "淘票票", "steam", "任天堂", "switch", "playstation", "游戏",
-        "王者荣耀", "原神", "演唱会", "大麦", "门票", "旅游", "酒店", "民宿", "携程",
-        "飞猪", "去哪儿", "剧本杀", "密室", "ktv", "健身", "瑜伽", "羽毛球", "游泳",
-        "台球", "酒吧", "livehouse", "娱乐", "运动", "休闲"
-    ]),
-    ("社交", [
-        "红包", "转账", "礼物", "请客", "聚餐", "份子钱", "礼金", "鲜花", "社交", "人情"
-    ]),
-    ("购物", [
-        "淘宝", "天猫", "京东", "拼多多", "抖音电商", "得物", "小红书", "亚马逊",
-        "优衣库", "zara", "nike", "adidas", "无印良品", "宜家", "名创优品", "屈臣氏",
-        "丝芙兰", "超市", "沃尔玛", "山姆", "开市客", "costco", "数码", "苹果",
-        "小米", "日用", "服饰", "鞋包", "护肤", "美妆", "购物", "百货"
-    ]),
-]
-
-INCOME_KEYWORDS = [
-    ("工资", ["工资", "薪资", "发薪", "薪酬", "salary", "payroll"]),
-    ("生活费", ["生活费", "奖学金", "csc", "补助", "生活补助"]),
-    ("奖金", ["奖金", "年终奖", "绩效", "提成", "分红", "补贴", "津贴"]),
-    ("副业", ["兼职", "副业", "稿费", "外包", "咨询", "freelance", "打赏"]),
-    ("理财", ["理财", "利息", "基金", "股票", "收益", "股息", "余额宝", "零钱通"]),
-    ("退款", ["退款", "返现", "报销", "退货", "退税"]),
-    ("红包", ["红包", "收红包", "收款"]),
-]
 
 
 def ensure_data_dir():
@@ -145,9 +98,17 @@ def load_config():
         cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         merged = dict(DEFAULT_CONFIG)
         merged.update(cfg)
+        fx = dict(DEFAULT_FX_RATES)
+        fx.update(cfg.get("fxRates") or {})
+        merged["fxRates"] = fx
         return merged
     except Exception:
         return dict(DEFAULT_CONFIG)
+
+
+def save_config(cfg):
+    ensure_data_dir()
+    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def load_ledger():
@@ -188,16 +149,15 @@ def save_reviews(reviews):
     REVIEWS_PATH.write_text(json.dumps(reviews, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def make_tx_id(date_str, time_str, tx_type, amount, merchant, account):
-    raw = f"{date_str}|{time_str}|{tx_type}|{amount:.2f}|{merchant.strip()}|{account.strip()}"
+def make_tx_id(date_str, time_str, tx_type, amount, merchant, account, to_account=""):
+    raw = f"{date_str}|{time_str}|{tx_type}|{amount:.2f}|{merchant.strip()}|{account.strip()}|{to_account.strip()}"
     return "tx_" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
 def clean_amount(val):
     if val is None:
         return 0.0
-    s = str(val).strip()
-    s = re.sub(r"[¥￥$€£,\s]", "", s)
+    s = re.sub(r"[¥￥$€£,\s]", "", str(val).strip())
     if not s:
         return 0.0
     try:
@@ -205,6 +165,11 @@ def clean_amount(val):
     except ValueError:
         m = re.search(r"-?\d+(?:\.\d+)?", s)
         return float(m.group(0)) if m else 0.0
+
+
+def _clean_placeholder(val):
+    s = (val or "").strip()
+    return "" if s in ("/", "-", "--", "无", "null", "None") else s
 
 
 def excel_serial_to_datetime(serial):
@@ -224,29 +189,18 @@ def parse_datetime_fields(raw_dt):
     s = str(raw_dt or "").strip()
     if not s:
         return "", "12:00"
-    # Handle numeric Excel serial date (e.g. 46020.53125)
     if re.match(r"^\d{5}(?:\.\d+)?$", s):
         d, t = excel_serial_to_datetime(s)
         if d:
             return d, t
     s = s.replace("/", "-").replace("年", "-").replace("月", "-").replace("日", "")
     s = re.sub(r"\s+", " ", s).strip()
-    # Try common formats
-    patterns = [
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d %H:%M",
-        "%Y-%m-%d",
-        "%Y%m%d %H:%M:%S",
-        "%Y%m%d",
-    ]
-    for fmt in patterns:
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y%m%d %H:%M:%S", "%Y%m%d"):
         try:
             dt = datetime.datetime.strptime(s, fmt)
-            time_str = dt.strftime("%H:%M") if "%H" in fmt else "12:00"
-            return dt.strftime("%Y-%m-%d"), time_str
+            return dt.strftime("%Y-%m-%d"), (dt.strftime("%H:%M") if "%H" in fmt else "12:00")
         except ValueError:
             continue
-    # Regex fallback
     m_date = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", s)
     m_time = re.search(r"(\d{1,2}):(\d{2})", s)
     if m_date:
@@ -257,9 +211,12 @@ def parse_datetime_fields(raw_dt):
 
 
 def classify_transaction(tx_type, merchant, note, raw_cat, config):
+    if tx_type == "transfer":
+        return "转账"
+
     blob = f"{merchant} {note} {raw_cat}".lower()
 
-    # Check user custom rules first
+    # Learned user/AI custom rules take highest priority
     for rule in config.get("customRules", []):
         kw = str(rule.get("keyword", "")).lower().strip()
         if kw and kw in blob:
@@ -269,47 +226,41 @@ def classify_transaction(tx_type, merchant, note, raw_cat, config):
         for cat, keywords in INCOME_KEYWORDS:
             if any(k in blob for k in keywords):
                 return cat
-        return raw_cat if raw_cat and raw_cat not in ("/", "-", "其他", "收入") else "其他收入"
+        return raw_cat if raw_cat and raw_cat not in ("/", "-", "其他", "其它", "收入") else "其他收入"
 
-    # Expense classification
-    # First check explicit known clean categories from mobile accounting apps (e.g. QianJi / Shark)
-    known_clean = {
-        "餐饮", "三餐", "美食", "饮食", "零食", "交通", "出行", "购物", "服饰", "衣服", "日用", "日用品",
-        "居住", "住房", "话费网费", "娱乐", "休闲", "运动", "订阅", "会员", "医疗", "健康",
-        "学习", "教育", "社交", "人情", "发红包", "请客送礼", "旅行", "旅游", "数码", "电器数码", "美容"
-    }
-    cat_map = {
-        "三餐": "餐饮", "美食": "餐饮", "饮食": "餐饮", "零食": "餐饮",
-        "出行": "交通",
-        "服饰": "购物", "衣服": "购物", "日用": "购物", "日用品": "购物", "数码": "购物", "电器数码": "购物", "美容": "购物",
-        "住房": "居住", "话费网费": "居住",
-        "休闲": "娱乐", "运动": "娱乐",
-        "旅游": "旅行",
-        "会员": "订阅", "健康": "医疗", "教育": "学习",
-        "人情": "社交", "发红包": "社交", "请客送礼": "社交",
-    }
-    # Still prioritize subscription detection even if raw_cat is generic
-    for k in CATEGORY_RULES[0][1]:
-        if k in blob:
-            return "订阅"
+    # Both expense and refund classify into the spending category (so refund offsets that category!)
+    if CATEGORY_RULES:
+        for k in CATEGORY_RULES[0][1]:
+            if k in blob:
+                return "订阅"
 
-    if raw_cat and raw_cat.strip() in known_clean:
-        rc = raw_cat.strip()
-        return cat_map.get(rc, rc)
+    rc = (raw_cat or "").strip()
+    if rc in CATEGORY_MAP:
+        return CATEGORY_MAP[rc]
+    known_targets = {cat for cat, _ in CATEGORY_RULES} | set(CATEGORY_MAP.values())
+    if rc in known_targets:
+        return rc
 
     for cat, keywords in CATEGORY_RULES:
         if any(k in blob for k in keywords):
             return cat
 
-    if raw_cat and raw_cat.strip() not in ("", "/", "-", "其它", "其他", "商户消费", "扫二维码付款", "消费", "支出"):
-        return raw_cat.strip()[:8]
+    if rc and rc not in ("", "/", "-", "其它", "其他", "商户消费", "扫二维码付款", "消费", "支出"):
+        return rc[:8]
     return "其他"
 
 
-def auto_tags(date_str, time_str, tx_type, amount, category, merchant, note):
+def auto_tags(date_str, time_str, tx_type, amount_cny, category, merchant, note):
     tags = []
+    if tx_type == "refund":
+        tags.append("退款冲减")
+        return tags
+    if tx_type == "transfer":
+        tags.append("账户互转")
+        return tags
     if tx_type != "expense":
         return tags
+
     try:
         hour = int(time_str.split(":")[0])
         if hour >= 22 or hour < 5:
@@ -322,61 +273,18 @@ def auto_tags(date_str, time_str, tx_type, amount, category, merchant, note):
             tags.append("周末")
     except Exception:
         pass
-    if amount >= 500:
+    if amount_cny >= 500:
         tags.append("大额")
-    elif amount <= 45 and category in ("餐饮", "娱乐", "购物"):
+    elif amount_cny <= LATTE_THRESHOLD_CNY and category in ("餐饮", "娱乐", "购物"):
         blob = f"{merchant} {note}".lower()
-        if any(k in blob for k in ["咖啡", "奶茶", "瑞幸", "星巴克", "喜茶", "茶姬", "零食", "便利店", "外卖", "饮料"]):
+        if any(k in blob for k in LATTE_KEYWORDS):
             tags.append("拿铁因子")
     if category == "订阅":
         tags.append("固定订阅")
     return tags
 
 
-def decode_csv_bytes(raw_bytes):
-    for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk"):
-        try:
-            return raw_bytes.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return raw_bytes.decode("utf-8", errors="replace")
-
-
-def detect_header_and_rows(text):
-    lines = text.splitlines()
-    header_keywords = [
-        "交易时间", "日期", "时间", "date", "金额", "amount", "收/支", "收支", "类型", "type", "分类", "category"
-    ]
-    header_idx = 0
-    for idx, line in enumerate(lines[:40]):
-        low = line.lower()
-        hits = sum(1 for kw in header_keywords if kw in low)
-        if hits >= 2 and ("," in line or "\t" in line):
-            header_idx = idx
-            break
-
-    trimmed = "\n".join(lines[header_idx:])
-    sample = "\n".join(lines[header_idx:header_idx + 5])
-    delimiter = "\t" if sample.count("\t") > sample.count(",") else ","
-    reader = csv.DictReader(io.StringIO(trimmed), delimiter=delimiter)
-    return list(reader)
-
-
-def pick_field(row, candidates):
-    # Exact match first, then stripped/lowercase match; skip empty or "/" placeholders
-    norm_map = {str(k).strip().lower(): v for k, v in row.items() if k is not None}
-    for cand in candidates:
-        c = cand.lower()
-        if c in norm_map and _clean_placeholder(str(norm_map[c])) != "":
-            return str(norm_map[c]).strip()
-    for cand in candidates:
-        c = cand.lower()
-        for k, v in norm_map.items():
-            if c in k and _clean_placeholder(str(v)) != "":
-                return str(v).strip()
-    return ""
-
-
+# ==================== XLSX & CSV READERS ====================
 BUILTIN_XLSX_DATE_FMTS = {14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 30, 36, 45, 46, 47, 50, 57}
 
 
@@ -405,16 +313,12 @@ def _is_date_fmt_code(code):
 
 
 def read_xlsx_rows(xlsx_path):
-    """Zero-dependency .xlsx reader using Python stdlib zipfile + ElementTree."""
     path = Path(xlsx_path)
-    head = path.read_bytes()[:4]
-    if head == b"\xd0\xcf\x11\xe0":
+    if path.read_bytes()[:4] == b"\xd0\xcf\x11\xe0":
         raise ValueError("该文件为加密文档或旧版 .xls 二进制格式，请先另存为无密码 .xlsx 或 .csv")
 
     with zipfile.ZipFile(path, "r") as zf:
         names = set(zf.namelist())
-
-        # Shared strings
         shared_strings = []
         if "xl/sharedStrings.xml" in names:
             ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
@@ -432,7 +336,6 @@ def read_xlsx_rows(xlsx_path):
                                 parts.append(sub.text or "")
                 shared_strings.append("".join(parts))
 
-        # Styles -> date style indices
         date_styles = set()
         if "xl/styles.xml" in names:
             st_root = ET.fromstring(zf.read("xl/styles.xml"))
@@ -452,7 +355,6 @@ def read_xlsx_rows(xlsx_path):
                             if fi in BUILTIN_XLSX_DATE_FMTS or _is_date_fmt_code(custom_fmts.get(fi, "")):
                                 date_styles.add(idx)
 
-        # Resolve first worksheet
         sheet_path = None
         if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
             wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
@@ -509,8 +411,7 @@ def read_xlsx_rows(xlsx_path):
                         idx = int(v_el.text.strip())
                         val = shared_strings[idx] if 0 <= idx < len(shared_strings) else ""
                 elif ctype == "inlineStr":
-                    parts = [sub.text or "" for sub in cell.iter() if _local_tag(sub.tag) == "t"]
-                    val = "".join(parts)
+                    val = "".join(sub.text or "" for sub in cell.iter() if _local_tag(sub.tag) == "t")
                 else:
                     v_el = next((c for c in cell if _local_tag(c.tag) == "v"), None)
                     raw = (v_el.text or "").strip() if v_el is not None else ""
@@ -523,35 +424,60 @@ def read_xlsx_rows(xlsx_path):
             if any(x != "" for x in row_vals):
                 matrix.append(row_vals)
 
-    # Detect header row in matrix (skip WeChat/Alipay preamble lines)
-    header_keywords = [
-        "交易时间", "日期", "时间", "date", "金额", "amount", "收/支", "收支", "类型", "type", "分类", "category"
-    ]
+    header_keywords = ["交易时间", "日期", "时间", "date", "金额", "amount", "收/支", "收支", "类型", "type", "分类", "category"]
     header_idx = 0
     for idx, r in enumerate(matrix[:45]):
         joined = " ".join(r).lower()
-        hits = sum(1 for kw in header_keywords if kw in joined)
-        if hits >= 2 and len([c for c in r if c]) >= 3:
+        if sum(1 for kw in header_keywords if kw in joined) >= 2 and len([c for c in r if c]) >= 3:
             header_idx = idx
             break
-
     if header_idx >= len(matrix):
         return []
     headers = [h.strip() for h in matrix[header_idx]]
     dict_rows = []
     for r in matrix[header_idx + 1:]:
-        d = {}
-        for i, h in enumerate(headers):
-            if h:
-                d[h] = r[i].strip() if i < len(r) else ""
+        d = {h: (r[i].strip() if i < len(r) else "") for i, h in enumerate(headers) if h}
         if any(d.values()):
             dict_rows.append(d)
     return dict_rows
 
 
-def _clean_placeholder(val):
-    s = (val or "").strip()
-    return "" if s in ("/", "-", "--", "无", "null", "None") else s
+def decode_csv_bytes(raw_bytes):
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk"):
+        try:
+            return raw_bytes.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
+def detect_header_and_rows(text):
+    lines = text.splitlines()
+    header_keywords = ["交易时间", "日期", "时间", "date", "金额", "amount", "收/支", "收支", "类型", "type", "分类", "category"]
+    header_idx = 0
+    for idx, line in enumerate(lines[:40]):
+        low = line.lower()
+        if sum(1 for kw in header_keywords if kw in low) >= 2 and ("," in line or "\t" in line):
+            header_idx = idx
+            break
+    trimmed = "\n".join(lines[header_idx:])
+    sample = "\n".join(lines[header_idx:header_idx + 5])
+    delimiter = "\t" if sample.count("\t") > sample.count(",") else ","
+    return list(csv.DictReader(io.StringIO(trimmed), delimiter=delimiter))
+
+
+def pick_field(row, candidates):
+    norm_map = {str(k).strip().lower(): v for k, v in row.items() if k is not None}
+    for cand in candidates:
+        c = cand.lower()
+        if c in norm_map and _clean_placeholder(str(norm_map[c])) != "":
+            return str(norm_map[c]).strip()
+    for cand in candidates:
+        c = cand.lower()
+        for k, v in norm_map.items():
+            if c in k and _clean_placeholder(str(v)) != "":
+                return str(v).strip()
+    return ""
 
 
 def parse_csv_file(csv_path, config, source_label=None):
@@ -559,14 +485,11 @@ def parse_csv_file(csv_path, config, source_label=None):
     if path.suffix.lower() == ".xlsx":
         rows = read_xlsx_rows(path)
     else:
-        raw_bytes = path.read_bytes()
-        text = decode_csv_bytes(raw_bytes)
-        rows = detect_header_and_rows(text)
+        rows = detect_header_and_rows(decode_csv_bytes(path.read_bytes()))
     source = source_label or path.name
 
     parsed = []
     skipped = 0
-
     fx_rates = dict(DEFAULT_FX_RATES)
     fx_rates.update(config.get("fxRates") or {})
 
@@ -584,15 +507,21 @@ def parse_csv_file(csv_path, config, source_label=None):
         raw_merchant = pick_field(row, ["交易对方", "商户", "商家", "商品", "商品说明", "对方", "merchant", "payee", "title"])
         raw_note = pick_field(row, ["商品说明", "备注", "说明", "商品", "note", "memo", "description"])
         raw_account = pick_field(row, ["支付方式", "收/付款方式", "账户1", "账户", "付款方式", "account", "payment"])
+        raw_to_account = pick_field(row, ["账户2", "转入账户", "目标账户", "to_account", "toAccount"])
         raw_status = pick_field(row, ["当前状态", "交易状态", "状态", "status"])
         raw_feeling = pick_field(row, ["感受", "情绪", "feeling", "mood"])
         raw_tags = pick_field(row, ["标签", "tags"])
+        raw_linked = pick_field(row, ["关联账单", "linkedId"])
 
-        # Skip cancelled/closed/internal-transfer rows
-        if raw_status and any(x in raw_status for x in ["交易关闭", "已退款", "退款成功", "已撤销", "失败"]):
+        # Skip cancelled/closed/failed rows (keep explicit refund rows so they offset original expense!)
+        if raw_status and any(x in raw_status for x in ["交易关闭", "已撤销", "失败"]):
             skipped += 1
             continue
-        if raw_type and any(x in raw_type for x in ["不计收支", "中性交易", "转账", "理财转入", "提现", "还款"]):
+        # WeChat "已全额退款" / "已退款" status on an original expense row where no separate refund row exists -> skip
+        if raw_status and any(x in raw_status for x in ["已退款", "退款成功"]) and "退款" not in raw_type:
+            skipped += 1
+            continue
+        if raw_type and any(x in raw_type for x in ["不计收支", "中性交易"]):
             skipped += 1
             continue
 
@@ -609,15 +538,17 @@ def parse_csv_file(csv_path, config, source_label=None):
             skipped += 1
             continue
 
-        # Determine income vs expense (treat explicit QianJi 类型='退款' as income/退款)
         rt = raw_type.lower()
-        is_refund = "退款" in rt
-        if is_refund or any(k in rt for k in ["收入", "收", "income", "credit", "+"]):
+        if any(k in rt for k in ["转账", "还款", "提现", "transfer"]):
+            tx_type = "transfer"
+        elif any(k in rt for k in ["退款", "refund"]):
+            tx_type = "refund"
+        elif any(k in rt for k in ["收入", "收", "income", "credit", "+"]):
             tx_type = "income"
         elif any(k in rt for k in ["支出", "支", "expense", "debit", "-"]):
             tx_type = "expense"
         else:
-            tx_type = "income" if amt_val > 0 and "收入" in f"{raw_cat}{raw_note}" else ("expense" if amt_val < 0 else "expense")
+            tx_type = "income" if amt_val > 0 and "收入" in f"{raw_cat}{raw_note}" else "expense"
 
         orig_amount = round(abs(amt_val), 2)
         orig_currency = raw_currency if raw_currency in fx_rates else "CNY"
@@ -628,34 +559,44 @@ def parse_csv_file(csv_path, config, source_label=None):
         c_note = _clean_placeholder(raw_note)
         c_cat = _clean_placeholder(raw_cat)
         c_acc = _clean_placeholder(raw_account)
-        merchant = c_merchant or c_note or c_cat or "未命名商户"
-        note = c_note if c_note != merchant else ""
-        if is_refund and c_cat and not note:
-            note = f"{c_cat}退款"
+        c_to_acc = _clean_placeholder(raw_to_account)
+
         account = c_acc or "默认账户"
         if "微信" in source.lower() and account == "默认账户":
             account = "微信"
-        elif "支付宝" in source.lower() or "alipay" in source.lower():
-            if account == "默认账户":
-                account = "支付宝"
+        elif ("支付宝" in source.lower() or "alipay" in source.lower()) and account == "默认账户":
+            account = "支付宝"
 
-        category = "退款" if is_refund else classify_transaction(tx_type, merchant, note, c_cat, config)
-        subcat = raw_subcat or (c_cat if c_cat and c_cat != category and c_cat not in ("其它", "其他", "商户消费") else "")
+        if tx_type == "transfer":
+            to_account = c_to_acc or "其他账户"
+            merchant = f"{account} → {to_account}"
+            note = c_note
+            category = "转账"
+            subcat = raw_type or "转账"
+        else:
+            to_account = ""
+            merchant = c_merchant or c_note or c_cat or "未命名商户"
+            note = c_note if c_note != merchant else ""
+            if tx_type == "refund" and c_cat and not note:
+                note = f"{c_cat}退款冲减"
+            category = classify_transaction(tx_type, merchant, note, c_cat, config)
+            subcat = raw_subcat or (c_cat if c_cat and c_cat != category and c_cat not in ("其它", "其他", "商户消费") else "")
+
         tags = auto_tags(date_str, time_str, tx_type, amount, category, merchant, note)
-        if orig_currency != "CNY":
+        if orig_currency != "CNY" and orig_currency not in tags:
             tags.append(orig_currency)
-        if "平账" in f"{merchant} {note}":
+        if "平账" in f"{merchant} {note}" and "平账" not in tags:
             tags.append("平账")
-        if any(k in f"{merchant} {note}" for k in ["两人", "四人", "三人", "AA", "代垫"]):
+        if any(k in f"{merchant} {note}" for k in ["两人", "四人", "三人", "AA", "代垫"]) and "多人分摊" not in tags:
             tags.append("多人分摊")
         if raw_tags:
             for tg in re.split(r"[,，|/\s]+", raw_tags):
                 if tg.strip() and tg.strip() not in tags:
                     tags.append(tg.strip())
 
-        tx_id = raw_id if raw_id and raw_id.startswith("qj") else make_tx_id(date_str, time_str, tx_type, amount, merchant, account)
+        tx_id = raw_id if raw_id and raw_id.startswith("qj") else make_tx_id(date_str, time_str, tx_type, amount, merchant, account, to_account)
 
-        parsed.append({
+        rec = {
             "id": tx_id,
             "date": date_str,
             "time": time_str,
@@ -667,13 +608,164 @@ def parse_csv_file(csv_path, config, source_label=None):
             "subcategory": subcat,
             "merchant": merchant,
             "account": account,
+            "toAccount": to_account,
             "note": note,
             "tags": tags,
             "feeling": raw_feeling or "",
+            "linkedId": raw_linked or "",
             "source": source,
-        })
+        }
+        parsed.append(rec)
 
     return parsed, skipped
+
+
+# ==================== ANALYTICS & ACCOUNT BALANCES ====================
+def compute_account_balances(records, config):
+    initial = config.get("accountInitialBalances") or {}
+    balances = defaultdict(float)
+    for acc, val in initial.items():
+        balances[acc] += float(val or 0)
+
+    for r in records:
+        amt = float(r.get("amount", 0))
+        acc = r.get("account") or "默认账户"
+        t = r.get("type")
+        if t == "income":
+            balances[acc] += amt
+        elif t == "expense":
+            balances[acc] -= amt
+        elif t == "refund":
+            balances[acc] += amt
+        elif t == "transfer":
+            balances[acc] -= amt
+            to_acc = r.get("toAccount") or "其他账户"
+            balances[to_acc] += amt
+
+    return {k: round(v, 2) for k, v in sorted(balances.items(), key=lambda kv: kv[1], reverse=True)}
+
+
+def compute_summary_dict(records, config, month=None):
+    all_records = records
+    if month:
+        records = [r for r in records if r.get("date", "").startswith(month)]
+
+    income = sum(r["amount"] for r in records if r["type"] == "income")
+    gross_expense = sum(r["amount"] for r in records if r["type"] == "expense")
+    refunds = sum(r["amount"] for r in records if r["type"] == "refund")
+    transfers = sum(r["amount"] for r in records if r["type"] == "transfer")
+    net_expense = round(max(0.0, gross_expense - refunds), 2)
+
+    by_cat = defaultdict(float)
+    by_merchant = defaultdict(float)
+    late_night = 0.0
+    latte_count = 0
+    latte_total = 0.0
+    unclassified_count = 0
+
+    for r in records:
+        if r["type"] == "expense":
+            by_cat[r["category"]] += r["amount"]
+            by_merchant[r["merchant"]] += r["amount"]
+            if r["category"] == "其他":
+                unclassified_count += 1
+            if "深夜消费" in r.get("tags", []):
+                late_night += r["amount"]
+            if r["amount"] <= LATTE_THRESHOLD_CNY and ("拿铁因子" in r.get("tags", []) or any(k in f"{r['merchant']} {r.get('note','')}".lower() for k in LATTE_KEYWORDS)):
+                latte_count += 1
+                latte_total += r["amount"]
+        elif r["type"] == "refund":
+            by_cat[r["category"]] -= r["amount"]
+
+    clean_cats = [
+        {"category": k, "amount": round(max(0.0, v), 2)}
+        for k, v in by_cat.items()
+        if round(v, 2) > 0
+    ]
+    clean_cats.sort(key=lambda x: x["amount"], reverse=True)
+
+    hourly = max(float(config.get("hourlyWage", 68)), 1.0)
+    return {
+        "period": month or "ALL",
+        "count": len(records),
+        "income": round(income, 2),
+        "grossExpense": round(gross_expense, 2),
+        "refunds": round(refunds, 2),
+        "expense": net_expense,
+        "transfersVolume": round(transfers, 2),
+        "net": round(income - net_expense, 2),
+        "savingsRatePct": round(((income - net_expense) / income * 100), 1) if income > 0 else 0.0,
+        "workHoursSpent": round(net_expense / hourly, 1),
+        "lateNightExpense": round(late_night, 2),
+        "latteThresholdCny": LATTE_THRESHOLD_CNY,
+        "latteFactor": {"count": latte_count, "total": round(latte_total, 2)},
+        "unclassifiedCount": unclassified_count,
+        "topCategories": clean_cats[:10],
+        "topMerchants": sorted(
+            [{"merchant": k, "amount": round(v, 2)} for k, v in by_merchant.items()],
+            key=lambda x: x["amount"], reverse=True
+        )[:8],
+        "accountBalances": compute_account_balances(all_records, config),
+    }
+
+
+def evaluate_action_rule(rule, month_records, month_str):
+    """Evaluate a machine-checkable review action rule against actual ledger transactions."""
+    if not isinstance(rule, dict):
+        return None
+    metric = rule.get("metric")
+    target = float(rule.get("target", 0))
+    op = rule.get("op", "<=")
+
+    # Date span for zero-spend / no-takeout checks
+    if month_str and re.match(r"^\d{4}-\d{2}$", month_str):
+        y, m = map(int, month_str.split("-"))
+        next_m = datetime.date(y + (1 if m == 12 else 0), 1 if m == 12 else m + 1, 1)
+        last_day = (next_m - datetime.timedelta(days=1)).day
+        all_days = {f"{month_str}-{d:02d}" for d in range(1, last_day + 1)}
+    else:
+        all_days = {r["date"] for r in month_records if r.get("date")}
+
+    actual = 0.0
+    unit = ""
+    if metric == "zero_spend_days":
+        spend_days = {r["date"] for r in month_records if r["type"] == "expense"}
+        actual = len(all_days - spend_days)
+        unit = "天"
+    elif metric == "no_takeout_days":
+        takeout_days = {
+            r["date"] for r in month_records
+            if r["type"] == "expense" and any(k in f"{r['merchant']} {r.get('note','')}".lower() for k in ["外卖", "美团外卖", "饿了么"])
+        }
+        actual = len(all_days - takeout_days)
+        unit = "天"
+    elif metric == "max_category_spend":
+        cat = rule.get("category", "")
+        exp = sum(r["amount"] for r in month_records if r["type"] == "expense" and r["category"] == cat)
+        ref = sum(r["amount"] for r in month_records if r["type"] == "refund" and r["category"] == cat)
+        actual = round(max(0.0, exp - ref), 2)
+        unit = "¥"
+    elif metric == "max_late_night_count":
+        actual = sum(1 for r in month_records if r["type"] == "expense" and "深夜消费" in r.get("tags", []))
+        unit = "笔"
+    elif metric == "max_latte_count":
+        actual = sum(
+            1 for r in month_records
+            if r["type"] == "expense" and r["amount"] <= LATTE_THRESHOLD_CNY and ("拿铁因子" in r.get("tags", []) or any(k in f"{r['merchant']} {r.get('note','')}".lower() for k in LATTE_KEYWORDS))
+        )
+        unit = "笔"
+    else:
+        return None
+
+    passed = (actual >= target) if op == ">=" else (actual <= target)
+    return {
+        "metric": metric,
+        "actual": actual,
+        "target": target,
+        "op": op,
+        "unit": unit,
+        "passed": passed,
+    }
 
 
 def build_bundle(output_path=BUNDLE_PATH, transactions=None, reviews=None, config=None, is_demo=False):
@@ -685,7 +777,7 @@ def build_bundle(output_path=BUNDLE_PATH, transactions=None, reviews=None, confi
         config = load_config()
 
     payload = {
-        "version": "1.0.0",
+        "version": "2.1.0",
         "isDemo": is_demo,
         "generatedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "config": config,
@@ -702,11 +794,11 @@ def build_bundle(output_path=BUNDLE_PATH, transactions=None, reviews=None, confi
     return len(transactions)
 
 
+# ==================== CLI COMMANDS ====================
 def cmd_import(args):
     config = load_config()
     existing = load_ledger()
     existing_ids = {r["id"] for r in existing}
-
     new_records, skipped = parse_csv_file(args.csv_file, config, args.source)
     added = 0
     duplicates = 0
@@ -717,10 +809,8 @@ def cmd_import(args):
             existing.append(rec)
             existing_ids.add(rec["id"])
             added += 1
-
     save_ledger(existing)
     total = build_bundle(transactions=existing, config=config)
-
     print(json.dumps({
         "status": "ok",
         "file": str(args.csv_file),
@@ -740,25 +830,36 @@ def cmd_add(args):
         print("Error: invalid --date format (expected YYYY-MM-DD)", file=sys.stderr)
         sys.exit(1)
 
-    amount = round(abs(float(args.amount)), 2)
-    category = args.category or classify_transaction(args.type, args.merchant, args.note, "", config)
+    fx = config.get("fxRates") or DEFAULT_FX_RATES
+    orig_cur = (args.currency or "CNY").upper()
+    orig_amt = round(abs(float(args.amount)), 2)
+    amount = round(orig_amt * float(fx.get(orig_cur, 1.0)), 2)
+    to_account = args.to_account or ""
+    merchant = f"{args.account} → {to_account}" if args.type == "transfer" and not args.merchant else args.merchant
+    category = "转账" if args.type == "transfer" else (args.category or classify_transaction(args.type, merchant, args.note, "", config))
     tags = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags else auto_tags(
-        date_str, time_str, args.type, amount, category, args.merchant, args.note
+        date_str, time_str, args.type, amount, category, merchant, args.note
     )
-    tx_id = make_tx_id(date_str, time_str, args.type, amount, args.merchant, args.account)
+    if orig_cur != "CNY" and orig_cur not in tags:
+        tags.append(orig_cur)
+    tx_id = make_tx_id(date_str, time_str, args.type, amount, merchant, args.account, to_account)
     rec = {
         "id": tx_id,
         "date": date_str,
         "time": time_str,
         "type": args.type,
         "amount": amount,
+        "origAmount": orig_amt,
+        "origCurrency": orig_cur,
         "category": category,
         "subcategory": args.subcategory or "",
-        "merchant": args.merchant,
+        "merchant": merchant,
         "account": args.account,
+        "toAccount": to_account,
         "note": args.note or "",
         "tags": tags,
         "feeling": args.feeling or "",
+        "linkedId": "",
         "source": "ai_direct",
     }
     existing = [r for r in existing if r["id"] != tx_id]
@@ -778,11 +879,14 @@ def cmd_review_add(args):
         if isinstance(a, str):
             actions.append({"id": f"{args.period}_a{idx+1}", "text": a, "done": False})
         elif isinstance(a, dict):
-            actions.append({
+            item = {
                 "id": a.get("id", f"{args.period}_a{idx+1}"),
                 "text": a.get("text", ""),
                 "done": bool(a.get("done", False)),
-            })
+            }
+            if "rule" in a:
+                item["rule"] = a["rule"]
+            actions.append(item)
 
     entry = {
         "id": f"rev_{args.period}",
@@ -804,50 +908,81 @@ def cmd_review_add(args):
     print(json.dumps({"status": "ok", "review": entry}, ensure_ascii=False, indent=2))
 
 
+def cmd_verify_actions(args):
+    records = load_ledger()
+    reviews = load_reviews()
+    results = []
+    changed = False
+    for rev in reviews:
+        target_period = args.month or rev.get("period")
+        if args.month and rev.get("period") != args.month and args.only_matching:
+            continue
+        scoped = [r for r in records if r.get("date", "").startswith(target_period)]
+        for act in rev.get("actions", []):
+            if "rule" in act:
+                ev = evaluate_action_rule(act["rule"], scoped, target_period)
+                if ev:
+                    act["autoCheck"] = ev
+                    if ev["passed"] and not act.get("done"):
+                        act["done"] = True
+                    changed = True
+                    results.append({"period": rev.get("period"), "action": act["text"], **ev})
+    if changed:
+        save_reviews(reviews)
+        build_bundle(reviews=reviews)
+    print(json.dumps({"status": "ok", "verified": results}, ensure_ascii=False, indent=2))
+
+
+def cmd_learn_rule(args):
+    config = load_config()
+    kw = args.keyword.strip()
+    cat = args.category.strip()
+    rules = [r for r in config.get("customRules", []) if r.get("keyword", "").lower() != kw.lower()]
+    rules.insert(0, {"keyword": kw, "category": cat, "createdAt": datetime.datetime.now().strftime("%Y-%m-%d")})
+    config["customRules"] = rules
+    save_config(config)
+
+    updated = 0
+    records = load_ledger()
+    if args.apply:
+        kw_low = kw.lower()
+        for r in records:
+            if r.get("type") in ("expense", "refund"):
+                blob = f"{r.get('merchant','')} {r.get('note','')}".lower()
+                if kw_low in blob and r.get("category") != cat:
+                    r["category"] = cat
+                    updated += 1
+        if updated:
+            save_ledger(records)
+
+    build_bundle(transactions=records, config=config)
+    print(json.dumps({"status": "ok", "rule": {"keyword": kw, "category": cat}, "historical_updated": updated}, ensure_ascii=False, indent=2))
+
+
+def cmd_sync_rules(_args):
+    rules = load_shared_rules()
+    js = (
+        "/**\n"
+        " * PulseLedger Shared Rules (Auto-synced from rules/categories.json)\n"
+        " */\n"
+        "(function (root, factory) {\n"
+        "  if (typeof module === \"object\" && module.exports) {\n"
+        "    module.exports = factory();\n"
+        "  } else {\n"
+        "    root.PulseRules = factory();\n"
+        "  }\n"
+        "})(typeof globalThis !== \"undefined\" ? globalThis : window, function () {\n"
+        "  return " + json.dumps(rules, ensure_ascii=False, indent=2) + ";\n"
+        "});\n"
+    )
+    RULES_JS_PATH.write_text(js, encoding="utf-8")
+    print(json.dumps({"status": "ok", "synced": str(RULES_JS_PATH)}, ensure_ascii=False))
+
+
 def cmd_summary(args):
     records = load_ledger()
     config = load_config()
-    if args.month:
-        records = [r for r in records if r.get("date", "").startswith(args.month)]
-
-    income = sum(r["amount"] for r in records if r["type"] == "income")
-    expense = sum(r["amount"] for r in records if r["type"] == "expense")
-    by_cat = defaultdict(float)
-    by_merchant = defaultdict(float)
-    late_night = 0.0
-    latte_count = 0
-    latte_total = 0.0
-
-    for r in records:
-        if r["type"] == "expense":
-            by_cat[r["category"]] += r["amount"]
-            by_merchant[r["merchant"]] += r["amount"]
-            if "深夜消费" in r.get("tags", []):
-                late_night += r["amount"]
-            if "拿铁因子" in r.get("tags", []):
-                latte_count += 1
-                latte_total += r["amount"]
-
-    hourly = max(float(config.get("hourlyWage", 85)), 1.0)
-    out = {
-        "period": args.month or "ALL",
-        "count": len(records),
-        "income": round(income, 2),
-        "expense": round(expense, 2),
-        "net": round(income - expense, 2),
-        "savingsRatePct": round(((income - expense) / income * 100), 1) if income > 0 else 0.0,
-        "workHoursSpent": round(expense / hourly, 1),
-        "lateNightExpense": round(late_night, 2),
-        "latteFactor": {"count": latte_count, "total": round(latte_total, 2)},
-        "topCategories": sorted(
-            [{"category": k, "amount": round(v, 2)} for k, v in by_cat.items()],
-            key=lambda x: x["amount"], reverse=True
-        )[:8],
-        "topMerchants": sorted(
-            [{"merchant": k, "amount": round(v, 2)} for k, v in by_merchant.items()],
-            key=lambda x: x["amount"], reverse=True
-        )[:8],
-    }
+    out = compute_summary_dict(records, config, args.month)
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 
@@ -856,15 +991,11 @@ def cmd_build(_args):
     print(json.dumps({"status": "ok", "records": n, "bundle": str(BUNDLE_PATH)}, ensure_ascii=False))
 
 
-def cmd_check_privacy(_args):
-    """Ensure no personal data or raw CSV is tracked or staged in Git."""
+def check_privacy_dict():
     try:
-        tracked = subprocess.check_output(
-            ["git", "ls-files"], cwd=ROOT_DIR, text=True
-        ).splitlines()
+        tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT_DIR, text=True).splitlines()
     except Exception as e:
-        print(json.dumps({"status": "not_a_git_repo", "detail": str(e)}, ensure_ascii=False))
-        return
+        return {"status": "not_a_git_repo", "detail": str(e)}
 
     risky = []
     for f in tracked:
@@ -872,16 +1003,19 @@ def cmd_check_privacy(_args):
             risky.append(f)
         if f.endswith((".csv", ".xlsx", ".xls", ".jsonl")) and f != "examples/sample_mobile_export.csv":
             risky.append(f)
-
     if risky:
-        print(json.dumps({"status": "WARNING_PRIVACY_LEAK", "tracked_private_files": risky}, ensure_ascii=False, indent=2))
+        return {"status": "WARNING_PRIVACY_LEAK", "tracked_private_files": risky}
+    return {"status": "SAFE", "message": "Zero private ledger files tracked by Git."}
+
+
+def cmd_check_privacy(_args):
+    res = check_privacy_dict()
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    if res.get("status") == "WARNING_PRIVACY_LEAK":
         sys.exit(2)
-    else:
-        print(json.dumps({"status": "SAFE", "message": "Zero private ledger files tracked by Git."}, ensure_ascii=False, indent=2))
 
 
 def cmd_serve(args):
-    """Run an optional zero-dependency local server with live /api/data read/write sync."""
     import http.server
     import socketserver
 
@@ -895,7 +1029,7 @@ def cmd_serve(args):
         def do_GET(self):
             if self.path == "/api/data":
                 payload = {
-                    "version": "2.0.0",
+                    "version": "2.1.0",
                     "serverSync": True,
                     "generatedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     "config": load_config(),
@@ -918,10 +1052,7 @@ def cmd_serve(args):
                 try:
                     data = json.loads(raw.decode("utf-8"))
                     if isinstance(data.get("config"), dict):
-                        CONFIG_PATH.write_text(
-                            json.dumps(data["config"], ensure_ascii=False, indent=2),
-                            encoding="utf-8",
-                        )
+                        save_config(data["config"])
                     if isinstance(data.get("transactions"), list):
                         save_ledger(data["transactions"])
                     if isinstance(data.get("reviews"), list):
@@ -929,24 +1060,19 @@ def cmd_serve(args):
                     build_bundle()
                     resp = json.dumps({"status": "ok"}).encode("utf-8")
                     self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(resp)))
-                    self.end_headers()
-                    self.wfile.write(resp)
                 except Exception as exc:
                     resp = json.dumps({"status": "error", "detail": str(exc)}).encode("utf-8")
                     self.send_response(400)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(resp)))
-                    self.end_headers()
-                    self.wfile.write(resp)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
                 return
             self.send_error(404)
 
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer(("127.0.0.1", port), LedgerHandler) as httpd:
         print(f"PulseLedger local sync server running at http://127.0.0.1:{port}/index.html")
-        print("All edits in browser auto-save directly to data/ (Ctrl+C to stop).")
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
@@ -957,42 +1083,58 @@ def main():
     parser = argparse.ArgumentParser(description="PulseLedger zero-dependency local accounting CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_imp = sub.add_parser("import", help="Import mobile accounting CSV into data/ledger.jsonl")
-    p_imp.add_argument("csv_file", help="Path to CSV export file")
-    p_imp.add_argument("--source", default=None, help="Optional source tag")
+    p_imp = sub.add_parser("import", help="Import .xlsx or .csv into data/ledger.jsonl")
+    p_imp.add_argument("csv_file", help="Path to .xlsx or .csv export file")
+    p_imp.add_argument("--source", default=None)
     p_imp.set_defaults(func=cmd_import)
 
-    p_add = sub.add_parser("add", help="Add a single normalized transaction")
+    p_add = sub.add_parser("add", help="Add a normalized transaction (expense/income/refund/transfer)")
     p_add.add_argument("--date", required=True, help="YYYY-MM-DD")
-    p_add.add_argument("--time", default="12:00", help="HH:MM")
-    p_add.add_argument("--type", choices=["expense", "income"], default="expense")
+    p_add.add_argument("--time", default="12:00")
+    p_add.add_argument("--type", choices=["expense", "income", "refund", "transfer"], default="expense")
     p_add.add_argument("--amount", required=True, type=float)
+    p_add.add_argument("--currency", default="CNY")
     p_add.add_argument("--category", default="")
     p_add.add_argument("--subcategory", default="")
-    p_add.add_argument("--merchant", required=True)
+    p_add.add_argument("--merchant", default="")
     p_add.add_argument("--account", default="微信")
+    p_add.add_argument("--to-account", default="")
     p_add.add_argument("--note", default="")
     p_add.add_argument("--tags", default="")
     p_add.add_argument("--feeling", default="")
     p_add.set_defaults(func=cmd_add)
 
-    p_rev = sub.add_parser("review-add", help="Write an AI or personal periodic review to data/reviews.json")
-    p_rev.add_argument("--period", required=True, help="e.g. 2026-12")
+    p_rev = sub.add_parser("review-add", help="Write AI or personal periodic review to data/reviews.json")
+    p_rev.add_argument("--period", required=True)
     p_rev.add_argument("--title", required=True)
     p_rev.add_argument("--summary", required=True)
     p_rev.add_argument("--score", type=int, default=80)
     p_rev.add_argument("--author", default="AI 复盘教练")
-    p_rev.add_argument("--highlights", default="[]", help="JSON array of strings")
-    p_rev.add_argument("--warnings", default="[]", help="JSON array of strings")
-    p_rev.add_argument("--actions", default="[]", help="JSON array of strings or {text,done}")
+    p_rev.add_argument("--highlights", default="[]")
+    p_rev.add_argument("--warnings", default="[]")
+    p_rev.add_argument("--actions", default="[]")
     p_rev.add_argument("--user-note", default="")
     p_rev.set_defaults(func=cmd_review_add)
 
+    p_ver = sub.add_parser("verify-actions", help="Auto-verify review action rules against actual ledger")
+    p_ver.add_argument("--month", default=None)
+    p_ver.add_argument("--only-matching", action="store_true")
+    p_ver.set_defaults(func=cmd_verify_actions)
+
+    p_lrn = sub.add_parser("learn-rule", help="Save a merchant keyword -> category rule for future auto-classification")
+    p_lrn.add_argument("--keyword", required=True)
+    p_lrn.add_argument("--category", required=True)
+    p_lrn.add_argument("--apply", action="store_true", help="Also reclassify existing matching transactions")
+    p_lrn.set_defaults(func=cmd_learn_rule)
+
+    p_syn = sub.add_parser("sync-rules", help="Sync rules/categories.json to assets/rules.js")
+    p_syn.set_defaults(func=cmd_sync_rules)
+
     p_sum = sub.add_parser("summary", help="Print structured JSON summary for AI review")
-    p_sum.add_argument("--month", default=None, help="Filter YYYY-MM")
+    p_sum.add_argument("--month", default=None)
     p_sum.set_defaults(func=cmd_summary)
 
-    p_bld = sub.add_parser("build", help="Compile data/ into data/bundle.js for local HTML")
+    p_bld = sub.add_parser("build", help="Compile data/ into data/bundle.js")
     p_bld.set_defaults(func=cmd_build)
 
     p_chk = sub.add_parser("check-privacy", help="Verify no private data files are tracked by Git")

@@ -46,7 +46,7 @@
         </button>
         <button class="nav-item" data-tab="radar" role="tab" aria-selected="false" type="button">
           <span class="nav-icon" data-sf="dot.radiowaves.left.and.right"></span>
-          <span class="nav-label">刺客与情绪</span>
+          <span class="nav-label">刺客与周期</span>
         </button>
         <button class="nav-item" data-tab="review" role="tab" aria-selected="false" type="button">
           <span class="nav-icon" data-sf="checklist"></span>
@@ -126,10 +126,11 @@
 
         <!-- ==================== TAB 1: OVERVIEW ==================== -->
         <section class="tab-panel active" id="tab-overview">
-          <!-- KPI Metrics Row -->
+          <!-- Progressive Disclosure: 4 focused KPI cards -->
           <div class="kpi-grid" id="kpiGrid"></div>
 
-          <!-- Auxiliary Layer Strip: Burn-Rate Forecast -->
+          <!-- 1 focused Actionable Suggestion + Burn-Rate Strip -->
+          <div id="overviewActionStrip" class="aux-panel action-strip hidden"></div>
           <div class="aux-panel burn-panel" id="burnRateCard"></div>
 
           <!-- Core Charts -->
@@ -274,13 +275,27 @@
               <div class="card-head">
                 <div>
                   <h2 class="card-title"><span class="title-ico" data-sf="cup.and.saucer"></span>拿铁因子侦探</h2>
-                  <p class="card-caption">聚焦 ≤ ¥55 的高频小额弹性消费，测算工时与 5 年复利机会成本</p>
+                  <p class="card-caption" id="latteSubtitle">聚焦 ≤ ¥50 的高频小额弹性消费，测算工时与 5 年复利机会成本</p>
                 </div>
                 <div id="latteAnnualBadge" class="metric-chip chip-accent"></div>
               </div>
               <div id="lattePanel" class="latte-panel"></div>
             </article>
           </div>
+
+          <!-- Recurring Bills Templates (P1) -->
+          <article class="content-card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title"><span class="title-ico" data-sf="calendar"></span>周期账单模板（房租 · 工资 · 订阅）</h2>
+                <p class="card-caption">设为每月固定周期，到期前 3 天提醒并支持一键入账（自动防重复）</p>
+              </div>
+              <button class="hig-btn hig-btn-primary hig-btn-sm" id="btnAddRecurring" type="button">
+                <span data-sf="plus" data-size="13"></span> 添加周期账单
+              </button>
+            </div>
+            <div id="recurringList" class="radar-list"></div>
+          </article>
 
           <article class="content-card">
             <div class="card-head">
@@ -379,6 +394,18 @@
             </div>
           </div>
 
+          <!-- Account Balances (P0 Account System) -->
+          <article class="content-card" id="accountBalancesCard">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title"><span class="title-ico" data-sf="externaldrive"></span>多账户余额总览</h2>
+                <p class="card-caption">结合期初余额、收支、退款与账户互转实时计算；转账不影响收支统计</p>
+              </div>
+              <button class="hig-btn hig-btn-subtle hig-btn-sm" id="btnEditAccountInit" type="button">设置期初余额</button>
+            </div>
+            <div id="accountBalancesGrid" class="accounts-grid"></div>
+          </article>
+
           <!-- Filter Bar + Ledger Table -->
           <article class="content-card">
             <div class="aux-filter-bar">
@@ -391,6 +418,8 @@
                 <button class="seg-btn active" data-type="all" type="button">全部</button>
                 <button class="seg-btn" data-type="expense" type="button">支出</button>
                 <button class="seg-btn" data-type="income" type="button">收入</button>
+                <button class="seg-btn" data-type="refund" type="button">退款</button>
+                <button class="seg-btn" data-type="transfer" type="button">转账</button>
               </div>
 
               <select id="filterCategory" class="hig-select-plain" aria-label="按分类筛选">
@@ -514,9 +543,19 @@
           </div>
         </div>
 
-        <details class="hig-disclosure">
+        <details class="hig-disclosure" style="margin-bottom:10px">
+          <summary>多币种汇率设置（1 外币 = ? CNY）</summary>
+          <div class="form-grid" id="fxRateGrid" style="margin-top:10px"></div>
+        </details>
+
+        <details class="hig-disclosure" style="margin-bottom:10px">
           <summary>分类月度预算明细</summary>
           <div class="form-grid" id="catBudgetGrid" style="margin-top:10px"></div>
+        </details>
+
+        <details class="hig-disclosure">
+          <summary>账户期初余额（按人民币折算）</summary>
+          <div class="form-grid" id="accountInitGrid" style="margin-top:10px"></div>
         </details>
       </div>
       <footer class="dialog-foot">
@@ -537,7 +576,46 @@
       </header>
       <div class="dialog-body">
         <input type="hidden" id="txEditId" />
+        <datalist id="merchantSuggestions"></datalist>
         <div class="form-grid">
+          <label class="field">
+            <span>类型</span>
+            <select id="txType" class="hig-select-plain">
+              <option value="expense">支出</option>
+              <option value="income">收入</option>
+              <option value="refund">退款（冲减原分类支出）</option>
+              <option value="transfer">转账（账户互转）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>金额（回车直存）</span>
+            <div class="amount-cur-row">
+              <select id="txCurrency" class="hig-select-plain" aria-label="币种">
+                <option value="CNY">CNY ¥</option>
+                <option value="EUR">EUR €</option>
+                <option value="GBP">GBP £</option>
+                <option value="CHF">CHF</option>
+                <option value="USD">USD $</option>
+              </select>
+              <input type="number" id="txAmount" class="hig-input" step="0.01" placeholder="38.50" />
+            </div>
+          </label>
+          <label class="field field-full" id="txMerchantField">
+            <span>商户名称（输入历史商户自动预填）</span>
+            <input type="text" id="txMerchant" class="hig-input" list="merchantSuggestions" placeholder="例如 瑞幸咖啡 / 维也纳住宿" />
+          </label>
+          <label class="field" id="txCategoryField">
+            <span>分类</span>
+            <input type="text" id="txCategory" class="hig-input" placeholder="餐饮 / 旅行 / 购物 / 居住…" />
+          </label>
+          <label class="field">
+            <span id="txAccountLabel">账户</span>
+            <input type="text" id="txAccount" class="hig-input" placeholder="微信 / 中国银行卓隽 / Revolut" />
+          </label>
+          <label class="field field-full hidden" id="txToAccountField">
+            <span>转入账户</span>
+            <input type="text" id="txToAccount" class="hig-input" placeholder="例如 Revolut / BNP Paris" />
+          </label>
           <label class="field">
             <span>日期</span>
             <input type="date" id="txDate" class="hig-input" />
@@ -545,29 +623,6 @@
           <label class="field">
             <span>时间</span>
             <input type="time" id="txTime" class="hig-input" value="12:30" />
-          </label>
-          <label class="field">
-            <span>收支类型</span>
-            <select id="txType" class="hig-select-plain">
-              <option value="expense">支出</option>
-              <option value="income">收入</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>金额 (¥)</span>
-            <input type="number" id="txAmount" class="hig-input" step="0.01" placeholder="38.50" />
-          </label>
-          <label class="field">
-            <span>分类</span>
-            <input type="text" id="txCategory" class="hig-input" placeholder="餐饮 / 交通 / 购物 / 订阅…" />
-          </label>
-          <label class="field">
-            <span>账户</span>
-            <input type="text" id="txAccount" class="hig-input" placeholder="微信 / 支付宝 / 银行卡" />
-          </label>
-          <label class="field field-full">
-            <span>商户名称</span>
-            <input type="text" id="txMerchant" class="hig-input" placeholder="例如 瑞幸咖啡" />
           </label>
           <label class="field field-full">
             <span>备注说明</span>
@@ -586,6 +641,10 @@
           <label class="field">
             <span>标签（逗号分隔）</span>
             <input type="text" id="txTags" class="hig-input" placeholder="拿铁因子, 深夜消费" />
+          </label>
+          <label class="field field-full learn-rule-row hidden" id="learnRuleWrap">
+            <input type="checkbox" id="txLearnRule" checked />
+            <span id="learnRuleLabel">记住规则：以后包含该商户的账单自动归入新分类</span>
           </label>
         </div>
       </div>
@@ -673,14 +732,73 @@
     </form>
   </dialog>
 
+  <!-- ==================== NATIVE <dialog>: ADD RECURRING BILL ==================== -->
+  <dialog id="recurringDialog" class="hig-dialog">
+    <form method="dialog" class="dialog-shell">
+      <header class="dialog-head">
+        <h3>添加每月周期账单</h3>
+        <button class="hig-btn hig-btn-icon hig-btn-sm" value="cancel" type="submit" aria-label="关闭">
+          <span data-sf="xmark" data-size="14"></span>
+        </button>
+      </header>
+      <div class="dialog-body">
+        <div class="form-grid">
+          <label class="field field-full">
+            <span>项目名称</span>
+            <input type="text" id="recName" class="hig-input" placeholder="例如：房租 / CSC生活费 / iCloud+" />
+          </label>
+          <label class="field">
+            <span>类型</span>
+            <select id="recType" class="hig-select-plain">
+              <option value="expense">支出</option>
+              <option value="income">收入</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>每月入账日 (1-28)</span>
+            <input type="number" id="recDay" class="hig-input" min="1" max="28" value="1" />
+          </label>
+          <label class="field">
+            <span>币种与金额</span>
+            <div class="amount-cur-row">
+              <select id="recCurrency" class="hig-select-plain">
+                <option value="CNY">CNY</option>
+                <option value="EUR">EUR</option>
+                <option value="GBP">GBP</option>
+                <option value="CHF">CHF</option>
+                <option value="USD">USD</option>
+              </select>
+              <input type="number" id="recAmount" class="hig-input" step="0.01" placeholder="298.18" />
+            </div>
+          </label>
+          <label class="field">
+            <span>分类</span>
+            <input type="text" id="recCategory" class="hig-input" value="居住" />
+          </label>
+          <label class="field field-full">
+            <span>默认账户</span>
+            <input type="text" id="recAccount" class="hig-input" value="Revolut" />
+          </label>
+        </div>
+      </div>
+      <footer class="dialog-foot">
+        <button class="hig-btn hig-btn-secondary" value="cancel" type="submit">取消</button>
+        <button class="hig-btn hig-btn-primary" id="btnSubmitRecurring" type="button">保存周期模板</button>
+      </footer>
+    </form>
+  </dialog>
+
   <!-- Demo dataset (committed & safe) -->
   <script src="examples/sample_demo.js"></script>
   <!-- Optional local CLI bundle (gitignored) -->
   <script src="data/bundle.js" onerror="/* Demo or IndexedDB active */"></script>
-  <!-- Core modules -->
+  <!-- Modular zero-dependency core -->
+  <script src="assets/rules.js"></script>
   <script src="assets/icons.js"></script>
   <script src="assets/storage.js"></script>
   <script src="assets/xlsx.js"></script>
+  <script src="assets/importer.js"></script>
+  <script src="assets/analytics.js"></script>
   <script src="assets/charts.js"></script>
   <script src="assets/app.js"></script>
 </body>
